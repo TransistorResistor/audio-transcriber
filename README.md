@@ -1,0 +1,62 @@
+# Windows presentation transcriber
+
+A Python 3.11 desktop app for local transcription from Windows playback or an audio/video file. It saves timestamped text as confirmed segments arrive and keeps the original recognition alongside edits.
+
+## Run
+
+Run these commands from the project directory in PowerShell.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install --only-binary=:all: -r requirements.txt
+.venv\Scripts\python main.py
+```
+
+If the project environment is already set up, run the last command directly. The app starts in CPU mode. Select an installed model from **Local model**, paste a model folder or `model.bin` path, or use **Browse model**. The application discovers complete models in `models/` and remembers locations you use. Changing the device or accuracy setting keeps the selected model folder.
+
+Transcription and the smoke test use local files. Supply a local CTranslate2 Whisper model such as multilingual `small` or `large-v3-turbo`. A model needs `model.bin`, `config.json`, `tokenizer.json`, and a vocabulary file in the same folder. Keep any included `preprocessor_config.json` with the model. To open your own media and select a model at launch, run the following with your paths and then press **Start**.
+
+```powershell
+.venv\Scripts\python main.py path\to\recording.mp4 --model path\to\local-model
+```
+
+Select **Open media** for file transcription or **Live recording** for WASAPI loopback. The **Audio** selector lists media audio streams or playback devices. Select **Load PDF** to attach slides, or **Start** to proceed without slides. Live stop drains pending audio and saves it as 16 kHz mono PCM-16 FLAC. File cancellation keeps confirmed text.
+
+**Max file window** sets the longest chunk for file transcription and refinement. The decoder looks for a pause of at least 240 ms in the last quarter of each window, searching back up to five seconds. It measures quiet relative to the surrounding audio. If no pause qualifies, it uses the full window. Audio after a cut carries forward with its original timing.
+
+Live transcription updates at the configured refresh interval when inference keeps up. The worker can move the start of the overlapping context to a nearby pause without waiting for more audio. During catch-up it combines up to 24 seconds of new audio per pass and can carry up to two seconds forward to end at a pause. Stop drains all remaining audio.
+
+**Language** defaults to English. Select the spoken language before starting live or file transcription, or before refinement. Choose a multilingual Whisper model such as `small` for languages other than English. The selected language applies to the entire pass, and transcripts stay in that language. Spoken slide references use English rules.
+
+Enter a **Presentation title** and comma-separated **Keywords** to bias transcription. During transcription, press Enter or leave either field to save the changes and use them for subsequent inference passes. Add shared defaults to `hotwords.txt` beside `main.py`, one word or phrase per line. The app reads the file when starting a session or refinement. Terms share the active hotword budget in **Settings**.
+
+Select words within a segment and right-click **Correct transcription** to apply an edit. By default it changes the selected occurrence and adds the corrected term to the session vocabulary. The dialog also supports earlier matches, future replacements, and saving approved changes for future sessions. **Vocabulary** accepts one term per line and phrase-to-phrase replacement rules as JSON objects.
+
+**Refine transcript** runs a second pass on the original media or the live FLAC, using the slide timeline and active model settings. Use the transcript selector to review the initial, corrected, and refined versions. Reopen a session via its `session.json`. Clear **Timestamps in saved text** for paragraph-style session text. The session retains segment timings for seeking, JSONL, and subtitles. Use **Export** for plain text, timestamped text, SRT, JSONL, or Markdown. Markdown exports with slides include slide headings.
+
+## GPU setup and verification
+
+CTranslate2 4.6.0 uses CUDA 12 and cuDNN 9 on Windows. The app searches the installed PyTorch package's `lib` folder before importing the transcription backend. To register DLL directories, set `TRANSCRIBER_DLL_DIR` before launching the process or pass `--cuda-dll-dir` to either entry point. An NVIDIA driver can enumerate the GPU even when Windows cannot load the required application DLLs. A failure mentioning `cublas64_12.dll` means Windows could not load that DLL or one of its dependencies.
+
+```powershell
+$env:TRANSCRIBER_DLL_DIR = "C:\path\to\compatible\dlls"
+.venv\Scripts\python smoke_test.py path\to\speech.wav --device cuda --model path\to\local-model
+```
+
+The smoke test prints runtime and device diagnostics and iterates the model's output to verify actual inference. Use `--device cpu` for a CPU comparison. In the GUI, High accuracy raises the beam size by two. Use a local `small` model to validate GPU inference first on a 4 GB device. A CUDA failure is reported in the GUI and CPU can be selected explicitly.
+
+If the CUDA libraries are in separate directories, join the directories with semicolons in `TRANSCRIBER_DLL_DIR`.
+
+An isolated venv avoids mixing Anaconda's MKL/OpenMP runtime with the inference wheels. If reusing a system-site-packages environment, install the PyPI NumPy wheel into the venv with `pip install --only-binary=:all: --ignore-installed --no-deps numpy==1.26.4` if Anaconda's NumPy is inherited.
+
+## License
+
+The application source is licensed under the [MIT License](LICENSE). Dependencies and separately obtained models have their own licenses.
+
+## Verification and limits
+
+- Windows Python 3.11.7. Tested with Faster-Whisper 1.2.1, CTranslate2 4.6.0, PySide6 6.8.3, ONNX Runtime 1.20.1, PyAV 18.1.1, NumPy 1.26.4, SoundFile 0.14.0, PyAudioWPatch 0.2.12.9 and PyMuPDF 2.2.
+- Verified CPU INT8 and GTX 1650 CUDA FP16 inference with the `small` model. Transcribed generated MP3 and MP4 speech on CPU, and verified desktop file and WASAPI sessions, a FLAC round trip, correction persistence after reopening, and transfer of a correction during refinement.
+- Tests cover pause detection, sample continuity, live batching and overlap, output formatting, local model validation, language selection, media formats, corrections, vocabulary, and slide tracking. Install pytest with precompiled wheels and run `python -m pytest -q`.
+- The installed Faster-Whisper passes both the initial prompt and hotwords to the decoder when no prefix is set. Runtime smoke tests exercise both parameters. The effect on technical terminology requires a representative recorded deck and reference transcript.
+- OCR is opt-in and uses PyMuPDF with local Tesseract language data. OCR quality and transcript accuracy on long presentations have not been benchmarked. Alignment uses lexical similarity with spoken and manual anchors. A session supports one completed refinement. Retrying an interrupted refinement archives its partial transcript in the session folder. Corrections that cannot be confidently transferred are saved in `refinement_review.json`.

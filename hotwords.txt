@@ -1,0 +1,2 @@
+# Add default hotwords here, one word or phrase per line.
+# Blank lines and lines beginning with # are ignored.
