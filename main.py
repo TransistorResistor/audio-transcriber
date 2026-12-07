@@ -15,9 +15,12 @@ def main():
     if args.cuda_dll_dir:
         os.environ["TRANSCRIBER_DLL_DIR"] = args.cuda_dll_dir
     configure_cuda()
-    from PySide6.QtWidgets import QApplication
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtWidgets import QApplication
     from gui import Window
 
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     app = QApplication([])
     window = Window()
     window.device.setCurrentText(args.device)
@@ -29,7 +32,7 @@ def main():
             window.set_media(str(Path(args.media).resolve()))
         except Exception as exc:
             window.warning(f"Cannot open media: {exc}")
-    return app.exec()
+    return app.exec_()
 
 
 if __name__ == "__main__":

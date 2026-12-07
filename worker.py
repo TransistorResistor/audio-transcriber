@@ -5,7 +5,7 @@ from time import monotonic
 
 import numpy as np
 import soundfile as sf
-from PySide6.QtCore import QThread, Signal
+from PyQt5.QtCore import QThread, pyqtSignal
 
 from live import recording, retiring_segments, stable_segments
 from media import chunks, pause_boundary, RATE
@@ -15,10 +15,10 @@ from vocabulary import apply_edit, replace_phrase
 
 
 class Job(QThread):
-    segment = Signal(dict)
-    provisional = Signal(str)
-    progress = Signal(float, float)
-    result = Signal(str, str)
+    segment = pyqtSignal(dict)
+    provisional = pyqtSignal(str)
+    progress = pyqtSignal(float, float)
+    result = pyqtSignal(str, str)
 
     def __init__(self, engine, context, settings, source, stream, duration, live=False,
                  refined=None, window=12, refresh=2, copy_audio=False):

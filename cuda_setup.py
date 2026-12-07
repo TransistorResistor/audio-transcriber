@@ -57,7 +57,7 @@ def diagnostics():
 
     configure_cuda()
     print("Registered DLL folders:", ", ".join(map(str, _handles)) or "none", flush=True)
-    for name in ("torch", "faster-whisper", "ctranslate2", "av", "soundfile", "PySide6"):
+    for name in ("torch", "faster-whisper", "ctranslate2", "av", "soundfile", "PyQt5"):
         try:
             print(name, version(name), flush=True)
         except PackageNotFoundError:

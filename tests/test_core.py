@@ -383,3 +383,27 @@ def test_decode_formats_in_bounded_chunks(tmp_path, suffix, codec):
     assert blocks[0][0] == pytest.approx(0, abs=0.1)
     assert sum(len(samples) for _, samples in blocks) >= RATE * 1.9
     assert blocks[-1][0] >= 1.5
+
+
+def test_playback_seeks_within_selected_track(tmp_path):
+    from playback import pcm_blocks, RATE as playback_rate
+
+    path = tmp_path / "tracks.mka"
+    with av.open(str(path), "w") as container:
+        tracks = [container.add_stream("pcm_s16le", rate=playback_rate) for _ in range(2)]
+        for track in tracks:
+            track.layout = "mono"
+        for second in range(2):
+            for index, track in enumerate(tracks):
+                level = (second + 1) * (1 if index else -1) * 1000
+                samples = np.full((1, playback_rate), level, dtype=np.int16)
+                frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="mono")
+                frame.sample_rate = playback_rate
+                frame.pts = second * playback_rate
+                for packet in track.encode(frame):
+                    container.mux(packet)
+    for index, sign in ((0, -1), (1, 1)):
+        data = b"".join(pcm_blocks(path, index, 1250))
+        samples = np.frombuffer(data, dtype="<i2").reshape(-1, 2)
+        assert len(samples) == pytest.approx(playback_rate * 0.75, abs=50)
+        assert np.all(samples * sign > 1000)

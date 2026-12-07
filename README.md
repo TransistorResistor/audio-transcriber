@@ -51,11 +51,11 @@ An isolated venv avoids mixing Anaconda's MKL/OpenMP runtime with the inference 
 
 ## License
 
-The application source is licensed under the [MIT License](LICENSE). Dependencies and separately obtained models have their own licenses.
+The application source is licensed under the [MIT License](LICENSE). The PyQt5 dependency is available under GPLv3 or a commercial license. When redistributing the combined application, follow the applicable [PyQt licensing terms](https://www.riverbankcomputing.com/software/pyqt/intro). Other dependencies and separately obtained models have their own licenses.
 
 ## Verification and limits
 
-- Windows Python 3.11.7. Tested with Faster-Whisper 1.2.1, CTranslate2 4.6.0, PySide6 6.8.3, ONNX Runtime 1.20.1, PyAV 18.1.1, NumPy 1.26.4, SoundFile 0.14.0, PyAudioWPatch 0.2.12.9 and PyMuPDF 2.2.
+- Windows Python 3.11.7. Tested with Faster-Whisper 1.2.1, CTranslate2 4.6.0, PyQt5 5.15.10, ONNX Runtime 1.20.1, PyAV 18.1.1, NumPy 1.26.4, SoundFile 0.14.0, PyAudioWPatch 0.2.12.9 and PyMuPDF 2.2.
 - Verified CPU INT8 and GTX 1650 CUDA FP16 inference with the `small` model. Transcribed generated MP3 and MP4 speech on CPU, and verified desktop file and WASAPI sessions, a FLAC round trip, correction persistence after reopening, and transfer of a correction during refinement.
 - Tests cover pause detection, sample continuity, live batching and overlap, output formatting, local model validation, language selection, media formats, corrections, vocabulary, and slide tracking. Install pytest with precompiled wheels and run `python -m pytest -q`.
 - The installed Faster-Whisper passes both the initial prompt and hotwords to the decoder when no prefix is set. Runtime smoke tests exercise both parameters. The effect on technical terminology requires a representative recorded deck and reference transcript.

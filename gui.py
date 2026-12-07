@@ -3,10 +3,9 @@ from bisect import bisect_left, bisect_right
 from pathlib import Path
 from uuid import uuid4
 
-from PySide6.QtCore import QLocale, Qt, QTimer, QUrl
-from PySide6.QtGui import QPixmap, QTextCursor
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-from PySide6.QtWidgets import (
+from PyQt5.QtCore import QLocale, Qt, QTimer
+from PyQt5.QtGui import QPixmap, QTextCursor
+from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
     QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
@@ -14,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from live import devices
 from media import media_info
+from playback import AudioPlayer
 from session import Session, append, atomic_json, export, read_rows, stamp
 from slides import pdf_slides
 from transcription import DEMO_MODEL, MODELS_DIR, PROJECT_ROOT, Engine, LANGUAGE_CODES, Settings, local_model_path
@@ -63,8 +63,8 @@ class Window(QMainWindow):
         self.device.addItems(["cpu", "cuda"])
         self.model = QComboBox()
         self.model.setEditable(True)
-        self.model.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.model.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.model.setInsertPolicy(QComboBox.NoInsert)
+        self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.model.setMinimumContentsLength(20)
         self.model.lineEdit().setPlaceholderText("Local Whisper model folder")
         self.model_config = PROJECT_ROOT / "model_locations.json"
@@ -77,8 +77,8 @@ class Window(QMainWindow):
         for code in LANGUAGE_CODES:
             if code == "en":
                 continue
-            language = QLocale.codeToLanguage(aliases.get(code, code))
-            name = QLocale.languageToString(language) if language != QLocale.Language.AnyLanguage else code
+            language = QLocale(aliases.get(code, code)).language()
+            name = QLocale.languageToString(language) if language != QLocale.C else code
             languages.append((name, code))
         self.language.addItem("English", "en")
         for name, code in sorted(languages):
@@ -124,7 +124,7 @@ class Window(QMainWindow):
 
         self.transcript = QPlainTextEdit()
         self.transcript.setReadOnly(True)
-        self.transcript.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.transcript.setContextMenuPolicy(Qt.CustomContextMenu)
         self.transcript.customContextMenuRequested.connect(self.transcript_menu)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Find in transcript")
@@ -153,7 +153,7 @@ class Window(QMainWindow):
         self.slide_status = QLabel()
         self.slide_status.setWordWrap(True)
         self.slide_image = QLabel()
-        self.slide_image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.slide_image.setAlignment(Qt.AlignCenter)
         self.slide_image.setMinimumWidth(280)
         self.slide_image.setWordWrap(True)
         self.slide_words = QLabel()
@@ -169,13 +169,10 @@ class Window(QMainWindow):
         splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
 
-        self.player = QMediaPlayer()
-        self.audio_output = QAudioOutput()
-        self.player.setAudioOutput(self.audio_output)
-        self.player.hasVideoChanged.connect(self.disable_video)
-        self.player.errorOccurred.connect(lambda _, message: self.statusBar().showMessage(message, 8000))
+        self.player = AudioPlayer(self)
+        self.player.failed.connect(lambda message: self.statusBar().showMessage(message, 8000))
         self.position = QLabel("00:00:00")
-        self.seek = QSlider(Qt.Orientation.Horizontal)
+        self.seek = QSlider(Qt.Horizontal)
         self.seek.sliderMoved.connect(self.player.setPosition)
         self.player.positionChanged.connect(self.player_position)
         self.player.durationChanged.connect(lambda duration: self.seek.setRange(0, min(duration, 2**31 - 1)))
@@ -309,7 +306,7 @@ class Window(QMainWindow):
             form.addRow(label, field)
             fields[key] = field
         self.dialog_buttons(dialog, form)
-        if dialog.exec():
+        if dialog.exec_():
             config = {k: f.isChecked() if isinstance(f, QCheckBox) else f.value() for k, f in fields.items()}
             if config["window"] < 2 * config["refresh"]:
                 self.warning("The live window must be at least twice the refresh interval.")
@@ -318,7 +315,7 @@ class Window(QMainWindow):
 
     @staticmethod
     def dialog_buttons(dialog, layout):
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
@@ -336,7 +333,7 @@ class Window(QMainWindow):
         form.addRow("Offset added to PDF page numbers", offset)
         form.addRow(ocr)
         self.dialog_buttons(dialog, form)
-        if dialog.exec():
+        if dialog.exec_():
             try:
                 slides = pdf_slides(path, offset.value(), ocr.isChecked())
                 self.pdf, self.slides = path, slides
@@ -491,8 +488,7 @@ class Window(QMainWindow):
             self.warning(exc)
 
     def start_job(self, settings, path, stream, duration, live=False, refinement=None):
-        self.player.stop()
-        self.player.setSource(QUrl())
+        self.player.clear()
         self.active_settings = settings
         self.refined = refinement is not None
         if self.refined:
@@ -586,7 +582,7 @@ class Window(QMainWindow):
         position = bar.value()
         at_bottom = position >= bar.maximum() - 1
         cursor = QTextCursor(self.transcript.document())
-        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.movePosition(QTextCursor.End)
         if self.rows:
             cursor.insertBlock()
         cursor.insertText(self.display_row(row))
@@ -601,7 +597,7 @@ class Window(QMainWindow):
     def find(self):
         term = self.search.text()
         if term and not self.transcript.find(term):
-            self.transcript.moveCursor(QTextCursor.MoveOperation.Start)
+            self.transcript.moveCursor(QTextCursor.Start)
             self.transcript.find(term)
 
     def transcript_menu(self, point):
@@ -612,7 +608,7 @@ class Window(QMainWindow):
         action.triggered.connect(lambda: self.correct(cursor))
         action2 = menu.addAction("Seek to timestamp")
         action2.triggered.connect(lambda: self.seek_segment(self.transcript.cursorForPosition(point)))
-        menu.exec(self.transcript.mapToGlobal(point))
+        menu.exec_(self.transcript.mapToGlobal(point))
 
     def corrections(self):
         return read_rows(self.session.path("corrections.jsonl"))
@@ -678,7 +674,7 @@ class Window(QMainWindow):
             form.addRow(box)
             boxes[key] = box
         self.dialog_buttons(dialog, form)
-        if not dialog.exec() or not replacement.text().strip():
+        if not dialog.exec_() or not replacement.text().strip():
             return
         event = {k: box.isChecked() for k, box in boxes.items()}
         start, end = correction_time(row, index, len(original))
@@ -718,7 +714,7 @@ class Window(QMainWindow):
             if old["text"] != row["text"]:
                 block = self.transcript.document().findBlockByNumber(index)
                 cursor = QTextCursor(block)
-                cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock, QTextCursor.MoveMode.KeepAnchor)
+                cursor.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
                 cursor.insertText(self.display_row(row))
                 self.rows[index] = row
         bar.setValue(position)
@@ -778,7 +774,7 @@ class Window(QMainWindow):
         def lines(edit):
             return list(dict.fromkeys(s.strip() for s in edit.toPlainText().splitlines() if s.strip()))
 
-        while dialog.exec():
+        while dialog.exec_():
             try:
                 parsed = [json.loads(edit.toPlainText()) for edit in (permanent_rules, rules)]
                 for group in parsed:
@@ -904,31 +900,17 @@ class Window(QMainWindow):
                 self.warning(exc)
 
     def prepare_player(self):
-        path, _ = self.source_for_session()
-        extracted = self.session.path("audio.flac")
-        if self.session.metadata["mode"] == "file" and extracted.exists() and not Path(path).is_file():
-            path = str(extracted)
-        if path and Path(path).is_file():
-            self.player.setSource(QUrl.fromLocalFile(str(Path(path).resolve())))
-
-    def disable_video(self, has_video):
-        if has_video:
-            self.player.setActiveVideoTrack(-1)
-        if self.session and self.session.metadata["mode"] == "file":
-            # Qt reports audio tracks independently of the container stream indices.
-            try:
-                streams, _ = media_info(self.session.metadata["source"])
-                indices = sorted(index for index, _ in streams)
-                stream = self.session.metadata.get("stream")
-                if stream in indices:
-                    self.player.setActiveAudioTrack(indices.index(stream))
-            except Exception:
-                pass
+        self.player.clear()
+        path, stream = self.source_for_session()
+        if not path or not Path(path).is_file():
+            path, stream = self.session.path("audio.flac"), None
+        if Path(path).is_file():
+            self.player.load(path, stream)
 
     def play(self):
-        if self.player.source().isEmpty():
+        if self.player.path is None:
             self.warning("The session audio could not be found.")
-        elif self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        elif self.player.playing:
             self.player.pause()
         else:
             self.player.play()
