@@ -5,8 +5,8 @@ from time import monotonic
 
 import numpy as np
 import soundfile as sf
-from PyQt5.QtCore import QThread, pyqtSignal
 
+from conversion import prepare_model
 from live import recording, retiring_segments, stable_segments
 from media import chunks, pause_boundary, RATE
 from session import atomic_json
@@ -14,15 +14,11 @@ from slides import Tracker
 from vocabulary import apply_edit, replace_phrase
 
 
-class Job(QThread):
-    segment = pyqtSignal(dict)
-    provisional = pyqtSignal(str)
-    progress = pyqtSignal(float, float)
-    result = pyqtSignal(str, str)
-
+class Job:
+    """Framework-independent transcription work. The caller owns the thread."""
     def __init__(self, engine, context, settings, source, stream, duration, live=False,
-                 refined=None, window=12, refresh=2, copy_audio=False):
-        super().__init__()
+                 refined=None, window=12, refresh=2, copy_audio=False, notify=None):
+        self.notify = notify or (lambda *args: None)
         self.engine, self.context, self.settings = engine, context, settings
         self.decode_settings = replace(settings, words=True) if live else settings
         self.source, self.stream, self.duration = source, stream, duration
@@ -30,6 +26,7 @@ class Job(QThread):
         self.window, self.refresh, self.copy_audio = window, refresh, copy_audio
         self.stop = Event()
         self.count = 0
+        self.preparing = True
 
     def inference(self, samples, start):
         hotwords, prompt = self.context.active(start + min(len(samples) / RATE / 2, 3))
@@ -57,7 +54,7 @@ class Job(QThread):
                             row["text"] = updated
                             self.transferred.add(key)
             self.context.session.add(row, self.refined is not None)
-        self.segment.emit(row)
+        self.notify("segment", row)
 
     def file(self):
         if self.refined is not None:
@@ -103,7 +100,7 @@ class Job(QThread):
                             return
                         self.emit_row(row)
                 self.context.processed = end
-                self.progress.emit(end, monotonic() - clock)
+                self.notify("progress", end, monotonic() - clock)
         finally:
             if copy:
                 copy.close()
@@ -165,11 +162,11 @@ class Job(QThread):
                         self.emit_row(row)
                         confirmed_until = row["end"]
                     self.context.processed = end
-                    self.provisional.emit(" ".join(row["text"] for row in previous))
+                    self.notify("provisional", " ".join(row["text"] for row in previous))
             finally:
                 for row in previous:
                     self.emit_row(row)
-                self.provisional.emit("")
+                self.notify("provisional", "")
         if inference_error is not None:
             raise RuntimeError(f"Live transcription stopped early. The recording was saved. {inference_error}") from inference_error
 
@@ -179,6 +176,12 @@ class Job(QThread):
     def run(self):
         self.transferred = set()
         try:
+            model = prepare_model(self.settings.model, self.stop)
+            if self.stop.is_set():
+                self.notify("result", "cancelled", "")
+                return
+            self.decode_settings = replace(self.decode_settings, model=str(model))
+            self.preparing = False
             if self.live:
                 self.live_pass()
             else:
@@ -188,7 +191,7 @@ class Job(QThread):
                 pending = [e for e in self.refined["corrections"]
                            if e.get("selected", True) and e["event_id"] not in self.transferred]
                 atomic_json(self.context.session.path("refinement_review.json"), pending)
-            self.result.emit(status, "")
+            self.notify("result", status, "")
         except Exception as exc:
-            advice = " Check CUDA 12/cuDNN 9 DLLs and GPU memory, or select CPU." if self.settings.device == "cuda" else ""
-            self.result.emit("error", f"{type(exc).__name__}: {exc}{advice}")
+            advice = " Check CUDA 12/cuDNN 9 DLLs and GPU memory, or select CPU." if not self.preparing and self.settings.device == "cuda" else ""
+            self.notify("result", "error", f"{type(exc).__name__}: {exc}{advice}")

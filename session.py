@@ -35,6 +35,8 @@ def stamp(value, milliseconds=False):
 def plain_fragment(row, previous, raw=False):
     key = "raw_text" if raw else "text"
     text = row[key].strip()
+    if text and row.get("speaker") and (previous is None or previous.get("speaker") != row["speaker"]):
+        return ("\n\n" if previous else "") + f"{row['speaker']}: {text}"
     if not text or previous is None:
         return text
     preceding = previous[key].rstrip()
@@ -67,7 +69,10 @@ def export(rows, format="timestamped", raw=False, titles=None):
         message = row["raw_text"] if raw else row["text"]
         if format == "jsonl":
             lines.append(json.dumps({**row, "text": message}, ensure_ascii=False))
-        elif format == "srt":
+            continue
+        if row.get("speaker"):
+            message = f"{row['speaker']}: {message}"
+        if format == "srt":
             lines.append(f"{index}\n{stamp(row['start'], True)} --> {stamp(row['end'], True)}\n{message}\n")
         else:
             slide = row.get("slide")

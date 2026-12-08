@@ -1,9 +1,2 @@
-faster-whisper==1.2.1
-ctranslate2==4.6.0
-onnxruntime==1.20.1
-av>=12
-numpy==1.26.4
-soundfile>=0.12
+-r requirements-tk.txt
 PyQt5==5.15.10
-PyAudioWPatch>=0.2.12; sys_platform == "win32"
-PyMuPDF>=1.24

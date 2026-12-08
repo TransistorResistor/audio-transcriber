@@ -10,3 +10,4 @@
 - [x] Phase 6 — Session review, audio playback, alignment, refinement and exports.
 - [ ] Evaluate correction transfer, latency, terminology accuracy and slide alignment against a long recorded technical presentation.
 - [ ] Verify optional OCR on a scanned slide deck with local Tesseract language data.
+- [ ] Benchmark optional Nemotron 3 speaker diarisation on the A4500, including long recordings and overlapping voices.

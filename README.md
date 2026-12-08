@@ -12,13 +12,31 @@ python -m venv .venv
 .venv\Scripts\python main.py
 ```
 
-If the project environment is already set up, run the last command directly. The app starts in CPU mode. Select an installed model from **Local model**, paste a model folder or `model.bin` path, or use **Browse model**. The application discovers complete models in `models/` and remembers locations you use. Changing the device or accuracy setting keeps the selected model folder.
+### Tkinter interface
 
-Transcription and the smoke test use local files. Supply a local CTranslate2 Whisper model such as multilingual `small` or `large-v3-turbo`. A model needs `model.bin`, `config.json`, `tokenizer.json`, and a vocabulary file in the same folder. Keep any included `preprocessor_config.json` with the model. To open your own media and select a model at launch, run the following with your paths and then press **Start**.
+Run `.venv\Scripts\python main.py --tk` to open the alternative interface. It accepts the same media path, `--model`, `--device` and `--cuda-dll-dir` options. For a Tkinter-only installation, use Python with Tcl/Tk enabled and install `requirements-tk.txt` in place of `requirements.txt`. The default launch still uses PyQt5.
+
+Both interfaces share the same session folders, corrections, models, vocabulary and speaker data. Tkinter shows slide numbers, titles and keywords. Use **Settings** for OCR, slide numbering, beam size and recording options. **Correct selection** changes one occurrence and adds the replacement as a session hotword. Use **Vocabulary** to manage replacement rules. Text exports follow the timestamp checkbox. In-app playback, seeking, speaker audio previews and graphical slide previews are available in PyQt5.
+
+If the project environment is already set up, run the last command directly. The app starts in CPU mode. Select an installed model from **Local model**, paste a model folder, `model.bin` or `model.safetensors` path, or use **Browse model**. The application discovers complete models in `models/` and remembers locations you use. Changing the device or accuracy setting keeps the selected model folder.
+
+Transcription and the smoke test use local files. For direct loading, supply a local CTranslate2 Whisper model such as multilingual `small` or `large-v3-turbo`. A model needs `model.bin`, `config.json`, `tokenizer.json`, and a vocabulary file in the same folder. Keep any included `preprocessor_config.json` with the model. To open your own media and select a model at launch, run the following with your paths and then press **Start**.
 
 ```powershell
 .venv\Scripts\python main.py path\to\recording.mp4 --model path\to\local-model
 ```
+
+### Hugging Face Whisper safetensors
+
+For either interface or the smoke test, install the optional conversion packages once during setup.
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-conversion.txt
+```
+
+Select the folder containing `model.safetensors`, `config.json`, `tokenizer.json` and `preprocessor_config.json`. Keep `generation_config.json` if supplied. Sharded checkpoints need `model.safetensors.index.json` and all listed shards. A weights file alone is insufficient.
+
+On first Start, the app converts locally to FP16 CTranslate2 under `models/.converted/`. Allow space for a second copy of the weights. Live capture begins after conversion, so prepare the model before a call. Stop cancels conversion. Both interfaces reuse the cache across restarts. Moving the source or changing file sizes or modification times triggers a new conversion. The original folder stays untouched. For offline deployment you can copy the completed cache subfolder to the target as a regular CTranslate2 model and skip the conversion packages there.
 
 Select **Open media** for file transcription or **Live recording** for WASAPI loopback. The **Audio** selector lists media audio streams or playback devices. Select **Load PDF** to attach slides, or **Start** to proceed without slides. Live stop drains pending audio and saves it as 16 kHz mono PCM-16 FLAC. File cancellation keeps confirmed text.
 
@@ -33,6 +51,22 @@ Enter a **Presentation title** and comma-separated **Keywords** to bias transcri
 Select words within a segment and right-click **Correct transcription** to apply an edit. By default it changes the selected occurrence and adds the corrected term to the session vocabulary. The dialog also supports earlier matches, future replacements, and saving approved changes for future sessions. **Vocabulary** accepts one term per line and phrase-to-phrase replacement rules as JSON objects.
 
 **Refine transcript** runs a second pass on the original media or the live FLAC, using the slide timeline and active model settings. Use the transcript selector to review the initial, corrected, and refined versions. Reopen a session via its `session.json`. Clear **Timestamps in saved text** for paragraph-style session text. The session retains segment timings for seeking, JSONL, and subtitles. Use **Export** for plain text, timestamped text, SRT, JSONL, or Markdown. Markdown exports with slides include slide headings.
+
+## Optional speaker labels
+
+After transcription finishes, including after a live recording drains, choose **Label speakers…**. The separate Nemotron 3 process analyses the recording on the CPU by default. CUDA requires a CUDA build of PyTorch and sufficient free GPU memory. Stop cancels the speaker pass. The original transcripts and any previously saved speaker turns are preserved on cancellation or failure.
+
+Install the optional packages into the same environment as the app.
+
+```powershell
+.venv\Scripts\python -m pip install -r requirements-speakers.txt
+```
+
+Obtain the Transformers files from [NVIDIA Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) under its model licence. Put `model.safetensors`, `config.json` and `processor_config.json` together in `models/Nemotron-3-Diarization` or select their folder in the dialog. The app uses local files only. The speaker model and its optional packages are separate from Whisper.
+
+The session stores the time ranges in `speakers.json`. Choose **Corrected + speakers** or **Refined + speakers** to review or export labels. Edit words in the corresponding regular transcript, then return to the labelled view. Each word goes to the speaker with the most overlapping speech. Edited segments and segments without word timings use one label for the whole segment. Unmatched speech appears as **Unknown**. Speaker numbers identify voices within the recording. Overlapping voices may be misassigned.
+
+Choose **Manage speakers…** or right-click a labelled transcript row and choose **Rename speaker…**. Play a sample, type a name or select a suggested name, then press **OK**. Suggestions use local self-introduction patterns in English, Spanish, French, Mandarin and Japanese. Check each suggestion against the recording. Clear a name to restore its numbered label. Names apply to both labelled views and their exports within the session. Running diarisation again resets the names because speaker numbers may change.
 
 ## GPU setup and verification
 

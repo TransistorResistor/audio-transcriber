@@ -3,21 +3,22 @@ import os
 import time
 
 from cuda_setup import configure_cuda, cudnn_version, diagnostics, require_cuda
-from transcription import DEMO_MODEL, LANGUAGE_CODES, local_model_path
+from conversion import prepare_model
+from transcription import DEMO_MODEL, LANGUAGE_CODES
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("audio")
     parser.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
-    parser.add_argument("--model", default=str(DEMO_MODEL), help="Local CTranslate2 model directory or model.bin path")
+    parser.add_argument("--model", default=str(DEMO_MODEL), help="Local Whisper folder, model.bin or model.safetensors path")
     parser.add_argument("--compute")
     parser.add_argument("--language", choices=LANGUAGE_CODES, default="en")
     parser.add_argument("--cuda-dll-dir", help="CUDA DLL folders separated by semicolons on Windows")
     args = parser.parse_args()
     try:
-        model_path = local_model_path(args.model)
-    except (OSError, ValueError) as exc:
+        model_path = prepare_model(args.model)
+    except (OSError, ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     if args.cuda_dll_dir:
         os.environ["TRANSCRIBER_DLL_DIR"] = args.cuda_dll_dir

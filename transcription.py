@@ -1,32 +1,12 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from conversion import local_model_path, prepare_model
 from cuda_setup import configure_cuda, require_cuda
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 MODELS_DIR = PROJECT_ROOT / "models"
 DEMO_MODEL = PROJECT_ROOT / ".venv" / "model-small"
-
-
-def local_model_path(location):
-    if not str(location).strip():
-        raise ValueError("Choose a local CTranslate2 Whisper model folder.")
-    path = Path(location).expanduser().resolve()
-    if path.is_file() and path.name.lower() == "model.bin":
-        path = path.parent
-    if not path.is_dir():
-        raise ValueError(f"Local model folder does not exist: {path}")
-
-    def has_file(name):
-        file = path / name
-        return file.is_file() and file.stat().st_size > 0
-
-    missing = [name for name in ("config.json", "model.bin", "tokenizer.json") if not has_file(name)]
-    if not any(has_file(name) for name in ("vocabulary.json", "vocabulary.txt")):
-        missing.append("vocabulary.json or vocabulary.txt")
-    if missing:
-        raise ValueError(f"Incomplete local model at {path}. Missing: {', '.join(missing)}")
-    return path
 
 
 # Whisper language tokens supported by the pinned Faster-Whisper release.
@@ -56,7 +36,7 @@ class Engine:
 
     def load(self, settings):
         compute = settings.compute or ("int8" if settings.device == "cpu" else "float16")
-        path = local_model_path(settings.model)
+        path = prepare_model(settings.model)
         key = str(path), settings.device, compute
         if self.key == key:
             return

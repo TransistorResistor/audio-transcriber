@@ -1,0 +1,4 @@
+# Optional, only needed to convert local Hugging Face Whisper checkpoints.
+torch>=2.6
+transformers==5.22.0
+safetensors>=0.4.3

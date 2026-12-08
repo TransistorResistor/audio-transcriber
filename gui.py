@@ -1,9 +1,9 @@
 import json
-from bisect import bisect_left, bisect_right
+import sys
 from pathlib import Path
 from uuid import uuid4
 
-from PyQt5.QtCore import QLocale, Qt, QTimer
+from PyQt5.QtCore import QThread, pyqtSignal, QLocale, QProcess, Qt, QTimer
 from PyQt5.QtGui import QPixmap, QTextCursor
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
@@ -11,14 +11,32 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
+from diarization import MODEL_FILES, labelled_rows, suggested_names
 from live import devices
 from media import media_info
 from playback import AudioPlayer
 from session import Session, append, atomic_json, export, read_rows, stamp
 from slides import pdf_slides
 from transcription import DEMO_MODEL, MODELS_DIR, PROJECT_ROOT, Engine, LANGUAGE_CODES, Settings, local_model_path
-from vocabulary import Context, apply_edit, correction_time, load_hotwords, replace_phrase
+from vocabulary import Context, corrected_rows, correction_time, load_hotwords
 from worker import Job
+
+
+class QtJob(QThread):
+    segment = pyqtSignal(dict)
+    provisional = pyqtSignal(str)
+    progress = pyqtSignal(float, float)
+    result = pyqtSignal(str, str)
+
+    def __init__(self, *args):
+        super().__init__()
+        self.task = Job(*args, notify=self.notify)
+
+    def notify(self, name, *args):
+        getattr(self, name).emit(*args)
+
+    def run(self):
+        self.task.run()
 
 
 class Window(QMainWindow):
@@ -28,6 +46,10 @@ class Window(QMainWindow):
         self.resize(1100, 750)
         self.engine = Engine()
         self.job = self.session = self.context = None
+        self.speaker_process = None
+        self.speaker_folder = MODELS_DIR / "Nemotron-3-Diarization"
+        self.turns = []
+        self.speaker_names = {}
         self.media = self.pdf = ""
         self.duration = 0
         self.slides = []
@@ -112,6 +134,7 @@ class Window(QMainWindow):
         self.start_button = self.button("Start", self.start)
         self.stop_button = self.button("Stop / Cancel", self.stop)
         self.refine_button = self.button("Refine transcript", self.refine)
+        self.speaker_button = self.button("Label speakers…", self.label_speakers)
         self.export_button = self.button("Export…", self.save_export)
         self.text_timestamps = QCheckBox("Timestamps in saved text")
         self.text_timestamps.setChecked(True)
@@ -119,7 +142,7 @@ class Window(QMainWindow):
         self.version = QComboBox()
         self.version.addItems(["Corrected", "Initial", "Refined"])
         self.version.currentTextChanged.connect(self.switch_version)
-        layout.addLayout(self.line(self.start_button, self.stop_button, self.refine_button,
+        layout.addLayout(self.line(self.start_button, self.stop_button, self.refine_button, self.speaker_button,
                                    self.export_button, self.version, self.text_timestamps))
 
         self.transcript = QPlainTextEdit()
@@ -177,8 +200,9 @@ class Window(QMainWindow):
         self.player.positionChanged.connect(self.player_position)
         self.player.durationChanged.connect(lambda duration: self.seek.setRange(0, min(duration, 2**31 - 1)))
         self.play_button = self.button("Play / Pause", self.play)
+        self.names_button = self.button("Manage speakers…", lambda: self.manage_speakers())
         layout.addLayout(self.line(self.play_button, self.seek, self.position,
-                                   self.button("Seek to selected segment", self.seek_segment)))
+                                   self.button("Seek to selected segment", self.seek_segment), self.names_button))
         self.mode.currentIndexChanged.connect(self.mode_changed)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_status)
@@ -240,7 +264,7 @@ class Window(QMainWindow):
             self.warning(exc)
 
     def choose_model(self):
-        folder = QFileDialog.getExistingDirectory(self, "Local CTranslate2 model", self.model.currentText())
+        folder = QFileDialog.getExistingDirectory(self, "Local Whisper model", self.model.currentText())
         if folder:
             try:
                 self.remember_model(folder)
@@ -390,7 +414,7 @@ class Window(QMainWindow):
         number = self.slide_pick.itemData(index)
         if self.context and self.session.metadata.get("pdf") == self.pdf:
             with self.context.lock:
-                time = self.context.captured if self.job and self.job.live else (
+                time = self.context.captured if self.job and self.job.task.live else (
                     self.context.processed if self.job else self.player.position() / 1000
                 )
                 event = self.context.tracker.select(time, number, "manual")
@@ -457,8 +481,11 @@ class Window(QMainWindow):
             bool(self.initial) or self.session.path("audio.flac").is_file()
         ) and self.session.metadata.get("refinement_status") != "complete"
         self.refine_button.setEnabled(not busy and can_refine)
+        self.speaker_button.setEnabled(not busy and self.session is not None and bool(
+            self.initial or self.session.path("transcript_refined.jsonl").exists()))
         self.export_button.setEnabled(self.session is not None)
         self.play_button.setEnabled(not busy and self.session is not None)
+        self.names_button.setEnabled(not busy and bool(self.turns))
 
     def start(self):
         if self.job:
@@ -483,6 +510,8 @@ class Window(QMainWindow):
                 append(self.session.path("slide_events.jsonl"), self.context.tracker.select(0, selected, "manual"))
             self.persist_context()
             self.initial = []
+            self.turns = []
+            self.speaker_names = {}
             self.start_job(settings, self.media, self.input.currentData(), self.duration, live=live)
         except Exception as exc:
             self.warning(exc)
@@ -500,9 +529,11 @@ class Window(QMainWindow):
         self.pending_edits.clear()
         self.transcript.clear()
         self.version.blockSignals(True)
+        while self.version.count() > 3:
+            self.version.removeItem(3)
         self.version.setCurrentText("Refined" if self.refined else "Corrected")
         self.version.blockSignals(False)
-        self.job = Job(self.engine, self.context, settings, path, stream, duration, live, refinement,
+        self.job = QtJob(self.engine, self.context, settings, path, stream, duration, live, refinement,
                        self.options["window" if live else "file_window"], self.options["refresh"],
                        self.copy_audio.isChecked() and not live and refinement is None)
         self.job.segment.connect(self.add_row)
@@ -514,8 +545,12 @@ class Window(QMainWindow):
         self.job.start()
 
     def stop(self):
-        if self.job:
-            self.job.stop.set()
+        if self.speaker_process is not None:
+            self.speaker_cancelled = True
+            self.speaker_process.kill()
+            self.stop_button.setEnabled(False)
+        elif self.job:
+            self.job.task.stop.set()
             self.stop_button.setEnabled(False)
 
     def on_progress(self, seconds, elapsed):
@@ -538,6 +573,7 @@ class Window(QMainWindow):
         self.job = None
         if not self.refined:
             self.initial = list(self.rows)
+        self.speaker_versions()
         self.set_busy(False)
         self.prepare_player()
         if self.job_message:
@@ -546,27 +582,32 @@ class Window(QMainWindow):
             self.close()
 
     def update_status(self):
+        if self.speaker_process is not None:
+            return
         if not self.job:
             if self.session:
                 status = self.session.metadata.get("refinement_status" if self.refined else "status", "")
                 self.statusBar().showMessage(f"{status.capitalize()} · {self.session.folder}")
             return
+        if self.job.task.preparing:
+            self.statusBar().showMessage("Preparing Whisper model · converting if needed · recording has not started")
+            return
         settings = self.active_settings
         context = self.context
-        if self.job.live:
+        if self.job.task.live:
             time = context.captured
             detail = f"{stamp(time)} · level {context.level:.0%} · backlog {max(0, time-context.processed):.1f}s"
             if context.capture_only:
                 detail = f"{stamp(time)} · Recording only. Use Refine transcript after Stop."
         else:
             time, elapsed = self.progress
-            duration = self.job.duration
+            duration = self.job.task.duration
             progress = f"{min(1, time/duration):.0%} · {stamp(time)} / {stamp(duration)}" if duration else stamp(time)
             detail = f"{progress} · elapsed {stamp(elapsed)} · {time/elapsed if elapsed else 0:.1f}×"
         with context.lock:
             number, source = context.tracker.at(time)
         self.show_slide(number, source)
-        prefix = "Stopping · " if self.job.stop.is_set() else ""
+        prefix = "Stopping · " if self.job.task.stop.is_set() else ""
         model_name = Path(settings.model).name
         self.statusBar().showMessage(
             f"{prefix}{settings.device.upper()} · {model_name} · {detail} · {self.session.folder.name}"
@@ -574,7 +615,8 @@ class Window(QMainWindow):
 
     def display_row(self, row):
         slide = f" · Slide {row['slide']}" if row.get("slide") is not None else ""
-        return f"[{stamp(row['start'])}{slide}] {row['text']}"
+        speaker = f" · {row['speaker']}" if row.get("speaker") else ""
+        return f"[{stamp(row['start'])}{slide}{speaker}] {row['text']}"
 
     def add_row(self, row):
         row = self.pending_edits.pop(row["id"], row)
@@ -604,8 +646,15 @@ class Window(QMainWindow):
         cursor = self.transcript.textCursor()
         menu = self.transcript.createStandardContextMenu()
         action = menu.addAction("Correct transcription…")
-        action.setEnabled(cursor.hasSelection() and self.version.currentText() != "Initial")
+        action.setEnabled(cursor.hasSelection() and self.version.currentText() in ("Corrected", "Refined")
+                          and self.speaker_process is None)
         action.triggered.connect(lambda: self.correct(cursor))
+        index = self.transcript.cursorForPosition(point).blockNumber()
+        if 0 <= index < len(self.rows) and self.speaker_process is None:
+            speaker = self.rows[index].get("speaker_id")
+            if speaker and speaker != "Unknown":
+                rename = menu.addAction("Rename speaker…")
+                rename.triggered.connect(lambda: self.manage_speakers(speaker))
         action2 = menu.addAction("Seek to timestamp")
         action2.triggered.connect(lambda: self.seek_segment(self.transcript.cursorForPosition(point)))
         menu.exec_(self.transcript.mapToGlobal(point))
@@ -614,30 +663,7 @@ class Window(QMainWindow):
         return read_rows(self.session.path("corrections.jsonl"))
 
     def corrected(self, refined=False):
-        rows = read_rows(self.session.path("transcript_refined.jsonl" if refined else "transcript_raw.jsonl"))
-        ids = [row["id"] for row in rows]
-        by_id = dict(zip(ids, rows))
-        for event in self.corrections():
-            if bool(event.get("refined")) != refined:
-                continue
-            if refined and event.get("refinement_attempt") != self.session.metadata.get("refinement_attempt"):
-                continue
-            segment_id = event["segment_id"]
-            row = by_id.get(segment_id)
-            if row is not None:
-                if event["selected"]:
-                    row["text"] = apply_edit(row, event) or row["text"]
-                if event["earlier"]:
-                    position = event["position"]
-                    row["text"] = replace_phrase(row["text"][:position], event["original"],
-                                                 event["replacement"]) + row["text"][position:]
-            if event["earlier"]:
-                for row in rows[:bisect_left(ids, segment_id)]:
-                    row["text"] = replace_phrase(row["text"], event["original"], event["replacement"])
-            if event["automatic_replacement"]:
-                for row in rows[bisect_right(ids, segment_id):bisect_right(ids, event.get("queued_until", 0))]:
-                    row["text"] = replace_phrase(row["text"], event["original"], event["replacement"])
-        return rows
+        return corrected_rows(self.session, refined)
 
     def correct(self, cursor):
         doc = self.transcript.document()
@@ -685,7 +711,7 @@ class Window(QMainWindow):
             event["refinement_attempt"] = self.session.metadata.get("refinement_attempt")
         try:
             with self.context.lock:
-                event["queued_until"] = self.job.count if self.job else 0
+                event["queued_until"] = self.job.task.count if self.job else 0
                 append(self.session.path("corrections.jsonl"), event)
                 term = event["replacement"]
                 if event["add_hotword"]:
@@ -823,6 +849,11 @@ class Window(QMainWindow):
             self.context.tracker.events = read_rows(session.path("slide_events.jsonl"))
             self.initial = self.corrected()
             self.refined = False
+            turn_file = session.path("speakers.json")
+            saved = json.loads(turn_file.read_text(encoding="utf-8")) if turn_file.exists() else []
+            self.turns = saved if isinstance(saved, list) else saved["turns"]
+            self.speaker_names = {} if isinstance(saved, list) else saved.get("names", {})
+            self.speaker_versions()
             self.version.setCurrentText("Corrected")
             self.redraw(self.initial)
             self.populate_slides()
@@ -836,6 +867,171 @@ class Window(QMainWindow):
         if self.session.metadata["mode"] == "live":
             return str(self.session.path("audio.flac")), None
         return self.session.metadata["source"], self.session.metadata.get("stream")
+
+    def speaker_versions(self):
+        self.names_button.setEnabled(bool(self.turns))
+        self.version.blockSignals(True)
+        while self.version.count() > 3:
+            self.version.removeItem(3)
+        if self.turns:
+            self.version.addItem("Corrected + speakers")
+            if self.session.path("transcript_refined.jsonl").exists():
+                self.version.addItem("Refined + speakers")
+        self.version.blockSignals(False)
+
+    def manage_speakers(self, focus=None):
+        if not self.turns or self.job or self.speaker_process is not None:
+            return
+        examples = {}
+        for turn in self.turns:
+            key = turn["speaker"]
+            old = examples.get(key)
+            if old is None or turn["end"] - turn["start"] > old["end"] - old["start"]:
+                examples[key] = turn
+        suggestions = suggested_names(labelled_rows(self.corrected(self.refined), self.turns))
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Manage speakers")
+        form = QFormLayout(dialog)
+        fields = {}
+        timer = QTimer(dialog)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self.player.pause)
+        original_position = self.player.position()
+        playing = self.player.playing
+        self.player.pause()
+
+        def preview(turn):
+            self.player.pause()
+            self.player.setPosition(round(turn["start"] * 1000))
+            self.player.play()
+            timer.start(max(1, min(6000, round((turn["end"] - turn["start"]) * 1000))))
+
+        for key in sorted(examples):
+            field = QLineEdit(self.speaker_names.get(key, ""))
+            field.setPlaceholderText(key)
+            fields[key] = field
+            play = self.button("Play sample", lambda checked=False, k=key: preview(examples[k]))
+            play.setAutoDefault(False)
+            play.setEnabled(self.player.path is not None)
+            line = self.line(field, play)
+            if key in suggestions:
+                name = suggestions[key]
+                use = self.button(f"Use {name}", lambda checked=False, f=field, n=name: f.setText(n))
+                use.setAutoDefault(False)
+                use.setToolTip("Suggested from a spoken introduction. Check the sample before saving.")
+                line.addWidget(use)
+            form.addRow(key, line)
+        self.dialog_buttons(dialog, form)
+        if focus in fields:
+            fields[focus].setFocus()
+            fields[focus].selectAll()
+        accepted = dialog.exec_()
+        timer.stop()
+        self.player.pause()
+        self.player.setPosition(original_position)
+        if playing:
+            self.player.play()
+        if not accepted:
+            return
+        names = {key: field.text().strip() for key, field in fields.items() if field.text().strip()}
+        try:
+            atomic_json(self.session.path("speakers.json"), {"turns": self.turns, "names": names})
+        except OSError as exc:
+            self.warning(exc)
+            return
+        self.speaker_names = names
+        target = ("Refined" if self.refined else "Corrected") + " + speakers"
+        if self.version.currentText() == target:
+            self.switch_version(target)
+        else:
+            self.version.setCurrentText(target)
+
+    def label_speakers(self):
+        path, stream = self.source_for_session()
+        if not path or not Path(path).is_file():
+            path, stream = self.session.path("audio.flac"), None
+        if not Path(path).is_file():
+            self.warning("The recording or original media is missing.")
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Label speakers with Nemotron 3")
+        form = QFormLayout(dialog)
+        folder = QLineEdit(str(self.speaker_folder))
+        folder.setMinimumWidth(360)
+        device = QComboBox()
+        device.addItems(["cpu", "cuda"])
+
+        def browse():
+            selected = QFileDialog.getExistingDirectory(dialog, "Local Nemotron 3 folder", folder.text())
+            if selected:
+                folder.setText(selected)
+
+        form.addRow("Local model", self.line(folder, self.button("Browse…", browse)))
+        form.addRow("Device", device)
+        if self.speaker_names:
+            form.addRow(QLabel("Running again replaces saved names because speaker numbers can change."))
+        self.dialog_buttons(dialog, form)
+        if not dialog.exec_():
+            return
+        selected = Path(folder.text().strip()).expanduser().resolve()
+        if not all((selected / name).is_file() for name in MODEL_FILES):
+            self.warning("Select the local Nemotron-3-Diarization folder containing " + ", ".join(MODEL_FILES))
+            return
+        self.speaker_folder = selected
+        self.player.stop()
+        self.speaker_cancelled = False
+        self.speaker_error = ""
+        self.pending_turns = []
+        process = QProcess(self)
+        self.speaker_process = process
+        process.readyReadStandardOutput.connect(self.read_speaker_output)
+        process.finished.connect(self.finish_speakers)
+        process.errorOccurred.connect(self.speaker_process_error)
+        self.set_busy(True)
+        self.statusBar().showMessage("Loading Nemotron 3…")
+        process.start(sys.executable, ["-u", str(PROJECT_ROOT / "diarization.py"), str(path),
+                                       str(stream) if stream is not None else "", str(selected), device.currentText()])
+
+    def speaker_process_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.speaker_error = self.speaker_process.errorString()
+            self.finish_speakers(1)
+
+    def read_speaker_output(self):
+        process = self.speaker_process
+        while process.canReadLine():
+            try:
+                result = json.loads(bytes(process.readLine()))
+            except ValueError:
+                continue
+            if "error" in result:
+                self.speaker_error = result["error"]
+            elif "turns" in result:
+                self.pending_turns = result["turns"]
+            elif "seconds" in result:
+                self.statusBar().showMessage(
+                    f"Labeling speakers · {stamp(result['seconds'])} / {stamp(result['duration'])}")
+
+    def finish_speakers(self, code):
+        self.read_speaker_output()
+        process = self.speaker_process
+        self.speaker_process = None
+        self.set_busy(False)
+        process.deleteLater()
+        if not self.speaker_cancelled:
+            try:
+                if code or not self.pending_turns:
+                    detail = self.speaker_error or bytes(process.readAllStandardError()).decode(errors="replace")[-500:]
+                    raise RuntimeError(f"Speaker labelling failed. {detail or code}")
+                atomic_json(self.session.path("speakers.json"), self.pending_turns)
+                self.turns = self.pending_turns
+                self.speaker_names = {}
+                self.speaker_versions()
+                self.version.setCurrentText(("Refined" if self.refined else "Corrected") + " + speakers")
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.warning(exc)
+        if getattr(self, "close_after_job", False):
+            self.close()
 
     def refine(self):
         try:
@@ -855,14 +1051,16 @@ class Window(QMainWindow):
 
     def switch_version(self, name):
         if self.session and not self.job:
-            if name == "Refined":
+            if name.startswith("Refined"):
                 rows = self.corrected(True)
             elif name == "Initial":
                 rows = [{"text": row["raw_text"], **{k: v for k, v in row.items() if k != "text"}}
                         for row in read_rows(self.session.path("transcript_raw.jsonl"))]
             else:
                 rows = self.corrected()
-            self.refined = name == "Refined"
+            self.refined = name.startswith("Refined")
+            if name.endswith(" + speakers"):
+                rows = labelled_rows(rows, self.turns, self.speaker_names)
             self.redraw(rows)
 
     def set_text_timestamps(self, enabled):
@@ -927,7 +1125,7 @@ class Window(QMainWindow):
         self.player.setPosition(round(self.rows[cursor.blockNumber()]["start"] * 1000))
 
     def closeEvent(self, event):
-        if self.job:
+        if self.job or self.speaker_process is not None:
             self.close_after_job = True
             self.stop()
             event.ignore()

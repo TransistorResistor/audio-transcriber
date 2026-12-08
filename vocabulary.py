@@ -1,7 +1,8 @@
 import re
+from bisect import bisect_left, bisect_right
 from threading import RLock
 
-from session import append
+from session import append, read_rows
 from slides import Tracker
 
 
@@ -117,3 +118,30 @@ def correction_time(row, index, length):
             selected.append(word)
         position = end
     return (selected[0]["start"], selected[-1]["end"]) if selected else (row["start"], row["end"])
+
+
+def corrected_rows(session, refined=False):
+    rows = read_rows(session.path("transcript_refined.jsonl" if refined else "transcript_raw.jsonl"))
+    ids = [row["id"] for row in rows]
+    by_id = dict(zip(ids, rows))
+    for event in read_rows(session.path("corrections.jsonl")):
+        if bool(event.get("refined")) != refined:
+            continue
+        if refined and event.get("refinement_attempt") != session.metadata.get("refinement_attempt"):
+            continue
+        segment_id = event["segment_id"]
+        row = by_id.get(segment_id)
+        if row is not None:
+            if event["selected"]:
+                row["text"] = apply_edit(row, event) or row["text"]
+            if event["earlier"]:
+                position = event["position"]
+                row["text"] = replace_phrase(row["text"][:position], event["original"],
+                                             event["replacement"]) + row["text"][position:]
+        if event["earlier"]:
+            for row in rows[:bisect_left(ids, segment_id)]:
+                row["text"] = replace_phrase(row["text"], event["original"], event["replacement"])
+        if event["automatic_replacement"]:
+            for row in rows[bisect_right(ids, segment_id):bisect_right(ids, event.get("queued_until", 0))]:
+                row["text"] = replace_phrase(row["text"], event["original"], event["replacement"])
+    return rows
