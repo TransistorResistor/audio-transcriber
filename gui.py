@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
     QPlainTextEdit, QPushButton, QSlider, QSpinBox, QSplitter, QVBoxLayout, QWidget,
 )
 
+from app_paths import cache_folder, model_history, remember_models, save_cache, session_folder
 from diarization import MODEL_FILES, labelled_rows, suggested_names
 from live import devices
 from media import media_info
@@ -89,7 +90,6 @@ class Window(QMainWindow):
         self.model.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.model.setMinimumContentsLength(20)
         self.model.lineEdit().setPlaceholderText("Local Whisper model folder")
-        self.model_config = PROJECT_ROOT / "model_locations.json"
         self.model.addItems(self.available_models())
         self.browse_model = self.button("Browse model…", self.choose_model)
         self.model.lineEdit().returnPressed.connect(self.save_typed_model)
@@ -117,7 +117,7 @@ class Window(QMainWindow):
                                    QLabel("Local model"), self.model, self.browse_model,
                                    self.profile, self.compute, self.advanced))
 
-        self.output = QLineEdit(str(Path.cwd() / "sessions"))
+        self.output = QLineEdit(str(session_folder()))
         self.copy_audio = QCheckBox("Save extracted FLAC")
         self.vocab = self.button("Vocabulary…", self.vocabulary)
         layout.addLayout(self.line(QLabel("Language"), self.language, QLabel("Output"),
@@ -227,11 +227,7 @@ class Window(QMainWindow):
         QMessageBox.warning(self, "Presentation Transcriber", str(exc))
 
     def available_models(self):
-        try:
-            saved = json.loads(self.model_config.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            saved = []
-        candidates = [item for item in saved if isinstance(item, str)] if isinstance(saved, list) else []
+        candidates = model_history()
         candidates.append(DEMO_MODEL)
         if MODELS_DIR.is_dir():
             candidates.extend(sorted(MODELS_DIR.iterdir()))
@@ -248,7 +244,7 @@ class Window(QMainWindow):
     def remember_model(self, location):
         path = str(local_model_path(location))
         paths = [path, *(entry for entry in self.available_models() if entry != path)]
-        atomic_json(self.model_config, paths)
+        remember_models(paths)
         index = self.model.findText(path)
         if index < 0:
             self.model.addItem(path)
@@ -329,11 +325,25 @@ class Window(QMainWindow):
             field.setChecked(self.options[key])
             form.addRow(label, field)
             fields[key] = field
+        cache = QLineEdit(str(cache_folder()))
+        cache.setMinimumWidth(260)
+
+        def browse_cache():
+            folder = QFileDialog.getExistingDirectory(dialog, "Local model cache", cache.text())
+            if folder:
+                cache.setText(folder)
+
+        form.addRow("Model cache", self.line(cache, self.button("Browse...", browse_cache)))
         self.dialog_buttons(dialog, form)
         if dialog.exec_():
             config = {k: f.isChecked() if isinstance(f, QCheckBox) else f.value() for k, f in fields.items()}
             if config["window"] < 2 * config["refresh"]:
                 self.warning("The live window must be at least twice the refresh interval.")
+                return
+            try:
+                save_cache(cache.text())
+            except (OSError, ValueError) as exc:
+                self.warning(exc)
                 return
             self.options = config
 
@@ -590,7 +600,7 @@ class Window(QMainWindow):
                 self.statusBar().showMessage(f"{status.capitalize()} · {self.session.folder}")
             return
         if self.job.task.preparing:
-            self.statusBar().showMessage("Preparing Whisper model · converting if needed · recording has not started")
+            self.statusBar().showMessage(self.job.task.preparation_status())
             return
         settings = self.active_settings
         context = self.context

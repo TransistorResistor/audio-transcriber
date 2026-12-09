@@ -27,6 +27,17 @@ class Job:
         self.stop = Event()
         self.count = 0
         self.preparing = True
+        self.prepare_started = monotonic()
+        self.stage = "Preparing Whisper model"
+
+    def set_stage(self, stage):
+        self.stage = stage
+
+    def preparation_status(self):
+        elapsed = int(monotonic() - self.prepare_started)
+        stage = "Cancelling" if self.stop.is_set() else self.stage
+        suffix = " · Recording has not started" if self.live else ""
+        return f"{stage} · {elapsed // 60}:{elapsed % 60:02d}{suffix}"
 
     def inference(self, samples, start):
         hotwords, prompt = self.context.active(start + min(len(samples) / RATE / 2, 3))
@@ -176,7 +187,7 @@ class Job:
     def run(self):
         self.transferred = set()
         try:
-            model = prepare_model(self.settings.model, self.stop)
+            model = prepare_model(self.settings.model, self.stop, self.set_stage)
             if self.stop.is_set():
                 self.notify("result", "cancelled", "")
                 return

@@ -7,7 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-CACHE = Path(__file__).resolve().parent / "models" / ".converted"
+from app_paths import cache_folder
+
 INDEX = "model.safetensors.index.json"
 
 
@@ -95,9 +96,11 @@ def convert(source, output):
 
 def run_converter(source, output, stop):
     env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
-               HF_HUB_DISABLE_TELEMETRY="1", PYTHONIOENCODING="utf-8")
+               HF_HUB_DISABLE_TELEMETRY="1", PYTHONIOENCODING="utf-8",
+               TEMP=str(output.parent), TMP=str(output.parent), TMPDIR=str(output.parent),
+               PYTHONDONTWRITEBYTECODE="1")
     with tempfile.TemporaryFile(dir=output.parent) as log:
-        with subprocess.Popen([sys.executable, __file__, str(source), str(output)], env=env,
+        with subprocess.Popen([sys.executable, __file__, str(source), str(output)], env=env, cwd=output.parent,
                               stdout=log, stderr=subprocess.STDOUT,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)) as child:
             while child.poll() is None:
@@ -115,7 +118,25 @@ def run_converter(source, output, stop):
                                    f"and free disk space.\n{detail}")
 
 
-def prepare_model(location, stop=None):
+def working_directory(cache):
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir=cache)
+        try:
+            probe = Path(temp.name) / "check"
+            probe.write_bytes(b"ok")
+            probe.rename(probe.with_suffix(".tmp")).unlink()
+        except OSError:
+            temp.cleanup()
+            raise
+    except OSError as exc:
+        raise OSError(f"Cannot write to model cache {cache}. Choose a writable local folder "
+                      f"in Settings > Model cache. {exc}") from exc
+    return temp
+
+
+def prepare_model(location, stop=None, progress=lambda stage: None):
+    progress("Checking Whisper model")
     source = local_model_path(location)
     if (source / "model.bin").is_file():
         return source
@@ -124,14 +145,17 @@ def prepare_model(location, stop=None):
     files = source_files(source)
     stats = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in files]
     digest = hashlib.sha256(json.dumps([str(source), stats]).encode()).hexdigest()[:24]
-    target = CACHE / digest
+    cache = cache_folder()
+    target = cache / digest
     if not target.exists():
-        CACHE.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=CACHE) as temp:
+        progress("Checking model cache permissions")
+        with working_directory(cache) as temp:
             output = Path(temp) / "model"
+            progress("Converting Whisper to CTranslate2")
             run_converter(source, output, stop)
             if stop and stop.is_set():
                 return None
+            progress("Verifying and saving converted model")
             local_model_path(output)
             if not (output / "model.bin").is_file():
                 raise ValueError("Conversion did not produce model.bin")
@@ -140,6 +164,7 @@ def prepare_model(location, stop=None):
             except OSError:
                 if not target.is_dir():
                     raise
+    progress("Checking cached Whisper model")
     return local_model_path(target)
 
 

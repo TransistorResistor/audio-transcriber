@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from uuid import uuid4
 
+from app_paths import cache_folder, model_history, remember_models, save_cache, session_folder
 from diarization import MODEL_FILES, labelled_rows, suggested_names
 from live import devices
 from media import media_info
@@ -75,9 +76,8 @@ class Window(tk.Tk):
         self.next_terms, self.next_rules = [], {}
         self.duration = 0
         self.locked = []
-        self.model_file = PROJECT_ROOT / "model_locations.json"
         choices = []
-        for item in [*read_json(self.model_file, []), DEMO_MODEL,
+        for item in [*model_history(), DEMO_MODEL,
                      *(sorted(MODELS_DIR.iterdir()) if MODELS_DIR.is_dir() else [])]:
             try:
                 choices.append(str(local_model_path(item)))
@@ -88,7 +88,7 @@ class Window(tk.Tk):
         self.device = tk.StringVar(value=device)
         self.mode = tk.StringVar(value="Media file")
         self.source = tk.StringVar(value="Choose a recording")
-        self.output = tk.StringVar(value=str(Path.cwd() / "sessions"))
+        self.output = tk.StringVar(value=str(session_folder()))
         self.title_field, self.keywords = tk.StringVar(), tk.StringVar()
         self.version = tk.StringVar(value="Corrected")
         self.timestamps = tk.BooleanVar(value=True)
@@ -302,6 +302,11 @@ class Window(tk.Tk):
             ttk.Checkbutton(dialog, text=label, variable=fields[key]).grid(row=i, column=0, columnspan=2,
                                                                          sticky="w", padx=12, pady=3)
 
+        cache = tk.StringVar(value=str(cache_folder()))
+        ttk.Label(dialog, text="Model cache").grid(row=12, column=0, sticky="w", padx=12)
+        ttk.Entry(dialog, textvariable=cache, width=36).grid(row=12, column=1, padx=4)
+        ttk.Button(dialog, text="Browse", command=lambda: choose_folder(cache)).grid(row=12, column=2, padx=8)
+
         def save():
             values = {key: field.get() for key, field in fields.items()}
             for key, (label, low, high) in ranges.items():
@@ -315,9 +320,14 @@ class Window(tk.Tk):
             if values["window"] < 2 * values["refresh"]:
                 messagebox.showerror("Settings", "Live window must cover two refresh intervals.", parent=dialog)
                 return
+            try:
+                save_cache(cache.get())
+            except (OSError, ValueError) as exc:
+                messagebox.showerror("Settings", str(exc), parent=dialog)
+                return
             self.options.update(values)
             dialog.destroy()
-        ttk.Button(dialog, text="Save settings", command=save).grid(row=12, columnspan=2, pady=12)
+        ttk.Button(dialog, text="Save settings", command=save).grid(row=13, columnspan=3, pady=12)
 
     def vocabulary(self):
         dialog = tk.Toplevel(self)
@@ -387,7 +397,7 @@ class Window(tk.Tk):
         options = self.options
         model = str(local_model_path(self.model.get()))
         self.models = [model] + [path for path in self.models if path != model]
-        atomic_json(self.model_file, self.models)
+        remember_models(self.models)
         self.model_box.configure(values=self.models)
         language = LANGUAGE_CODES[self.language.current()]
         settings = Settings(model, self.device.get(), options["compute"].strip(), options["beam"],
@@ -492,7 +502,7 @@ class Window(tk.Tk):
             if self.job:
                 ctx = self.context
                 if self.job.preparing:
-                    self.status.set("Preparing Whisper model · converting if needed · recording has not started")
+                    self.status.set(self.job.preparation_status())
                 elif self.job.live:
                     action = "Recording only" if ctx.capture_only else ("Draining" if self.job.stop.is_set() else "Live")
                     self.status.set(f"{action} · {stamp(ctx.captured)} · Backlog {max(0,ctx.captured-ctx.processed):.1f}s")

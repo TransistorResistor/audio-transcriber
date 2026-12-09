@@ -9,7 +9,7 @@ from conversion import local_model_path, prepare_model
 
 @pytest.fixture
 def source(tmp_path, monkeypatch):
-    monkeypatch.setattr(conversion, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(conversion, "cache_folder", lambda: tmp_path / "cache")
     (tmp_path / "config.json").write_text('{"model_type":"whisper"}')
     for name in ("tokenizer.json", "preprocessor_config.json", "model.safetensors"):
         (tmp_path / name).write_text("{}")
@@ -74,4 +74,49 @@ def test_interrupted_conversion(source, monkeypatch, cancel):
     else:
         with pytest.raises(RuntimeError, match="conversion failed"):
             prepare_model(source)
-    assert not list(conversion.CACHE.iterdir())
+    assert not list(conversion.cache_folder().iterdir())
+
+
+def test_unwritable_cache_stops_before_conversion(source, monkeypatch):
+    blocked = source / "blocked"
+    blocked.write_text("file")
+    monkeypatch.setattr(conversion, "cache_folder", lambda: blocked)
+    monkeypatch.setattr(conversion, "run_converter", lambda *args: pytest.fail("unexpected conversion"))
+    with pytest.raises(OSError, match="Settings > Model cache"):
+        prepare_model(source)
+
+
+def test_user_cache_setting_persists_and_resets(tmp_path, monkeypatch):
+    import app_paths
+    monkeypatch.setattr(app_paths, "DATA", tmp_path / "profile")
+    custom = tmp_path / "custom"
+    app_paths.save_cache(str(custom))
+    assert conversion.cache_folder() == custom
+    app_paths.remember_models(["one", "two"])
+    assert app_paths.model_history() == ["one", "two"]
+    app_paths.save_cache("")
+    assert conversion.cache_folder() == app_paths.DEFAULT_CACHE
+    with pytest.raises(ValueError, match="absolute"):
+        app_paths.save_cache("relative")
+
+
+def test_conversion_writes_only_to_local_cache(source, tmp_path, monkeypatch):
+    cache = tmp_path.parent / (tmp_path.name + "-local")
+    monkeypatch.setattr(conversion, "cache_folder", lambda: cache)
+    before = set(source.iterdir())
+    stages = []
+
+    def convert(folder, out, stop):
+        assert folder == source and out.parent.parent == cache
+        out.mkdir()
+        for name in ("config.json", "model.bin", "vocabulary.json", "tokenizer.json"):
+            (out / name).write_text("test")
+
+    monkeypatch.setattr(conversion, "run_converter", convert)
+    target = prepare_model(source, progress=stages.append)
+    assert set(source.iterdir()) == before
+    assert list(cache.iterdir()) == [target]
+    assert "Converting Whisper to CTranslate2" in stages
+    stages.clear()
+    assert prepare_model(source, progress=stages.append) == target
+    assert "Converting Whisper to CTranslate2" not in stages
