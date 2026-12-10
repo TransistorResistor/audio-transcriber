@@ -1,4 +1,6 @@
 import json
+from contextlib import nullcontext
+from enum import Flag, IntFlag
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
@@ -14,6 +16,17 @@ from session import Session, append, export, read_rows
 from slides import Tracker, pdf_slides
 from transcription import Engine, Settings, local_model_path
 from vocabulary import Context, apply_edit, correction_time, replace_phrase
+
+
+@pytest.mark.parametrize("kind", [Flag, IntFlag, int])
+def test_media_info_prioritises_default_audio(monkeypatch, kind):
+    flags = int if kind is int else kind("Disposition", {"default": 1, "dub": 2})
+    streams = [SimpleNamespace(index=i, disposition=flags(value), metadata={},
+                               codec_context=SimpleNamespace(name="aac"))
+               for i, value in enumerate([2, 0, 3])]
+    container = SimpleNamespace(streams=SimpleNamespace(audio=streams), duration=None)
+    monkeypatch.setattr(av, "open", lambda path: nullcontext(container))
+    assert media_info("example.mp4")[0] == [(2, "aac"), (0, "aac"), (1, "aac")]
 
 
 def test_requested_language_is_passed_to_the_model(tmp_path):

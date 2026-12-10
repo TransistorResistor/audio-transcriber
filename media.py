@@ -37,9 +37,15 @@ def pause_boundary(samples, search_samples, *, near_start=False):
     return fallback
 
 
+def _is_default_audio(stream):
+    # PyAV exposes Disposition as Flag, IntFlag, or a plain integer.
+    flags = getattr(stream, "disposition", 0)
+    return bool(flags & getattr(type(flags), "default", 1))
+
+
 def media_info(path):
     with av.open(str(path)) as container:
-        streams = sorted(container.streams.audio, key=lambda s: not bool(s.disposition & 1))
+        streams = sorted(container.streams.audio, key=_is_default_audio, reverse=True)
         if not streams:
             raise ValueError("The file has no audio streams.")
         return [(s.index, s.metadata.get("language", s.codec_context.name)) for s in streams], (
